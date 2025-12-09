@@ -1,0 +1,203 @@
+# This has the needed definition and installation for the backend.
+
+Run Ansible playbook
+`ansible-playbook --vault-password-file=.passcode -i ./inventory/inventory.yml ./playbooks/Install_backend.yml `
+
+
+### Default Nginx starting testing sites-available:
+```
+peer@peer-prod-backend:/etc/nginx$ cat sites-available/peerapp 
+server {
+    listen 80;
+    server_name peerapp.eu www.peerapp.eu;
+    root /var/www/html;
+    index index.php index.html;
+    
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+    
+    location ~ /\.ht {
+        deny all;
+    }
+    
+    location ~ \.php$ {
+        include snippets/fastcgi-php.conf;
+        fastcgi_pass unix:/var/run/php/php8.3-fpm.sock;
+    }
+}
+```
+
+
+### Final Niginx sites-available  
+```map "$http_origin" $cors {
+  default '';
+  "~^https?://peer-network.eu(:[0-9]+)?$" "$http_origin";
+  "~^https?://peerapp.de(:[0-9]+)?$" "$http_origin";
+  "~^https?://frontend.getpeer.eu(:[0-9]+)?$" "$http_origin";
+}
+
+server {
+    listen 443 ssl;
+    server_name peer-network.eu www.peer-network.eu;
+    ssl_certificate /etc/letsencrypt/live/peer-network.eu/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/peer-network.eu/privkey.pem;
+
+	client_max_body_size 80M;
+	   
+    root /var/www/peer_beta/peer_backend;
+    index index.php index.html;
+
+    # GraphQL-specific route
+    location ~ ^/(graphql|upload-post)$ {
+        # Route requests to Slim app
+        try_files $uri /public/index.php?$query_string;
+
+        # Ensure JSON Content-Type for API responses
+        add_header 'Content-Type' 'application/json' always;
+        
+        # Handle preflight OPTIONS requests (CORS preflight)
+        if ($request_method = OPTIONS) {
+            add_header 'Access-Control-Allow-Origin' "$cors" always;
+            add_header 'Access-Control-Allow-Methods' 'GET, POST, OPTIONS' always;
+            add_header 'Access-Control-Allow-Headers' 'Authorization, Content-Type' always;
+            return 204;
+        }
+    }
+    ### peer backend deploy
+    location /deploy-hook {
+        include fastcgi_params;
+        fastcgi_pass unix:/var/run/php/php8.3-fpm.sock;
+        fastcgi_param SCRIPT_FILENAME /opt/deploy-hook/peer-deploy-hook.php;
+    }
+
+	
+    # PHP location block
+    location ~ \.php$ {
+	
+		# Only allow processing of requests that came through our allowed routing
+        # This excludes direct access to PHP files
+        if ($request_uri !~ "^/(graphql|upload-post)") {
+            return 404;
+        }
+		
+        include snippets/fastcgi-php.conf;
+        fastcgi_pass unix:/var/run/php/php8.3-fpm.sock;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        include fastcgi_params;
+    }
+	
+	# Block everything else with proper 404 pages
+    location / {
+        return 404;
+    }
+	
+    # Prevent access to hidden files
+	location ~ /\. {
+        deny all;
+		return 404;
+    }
+	
+	# Security: Block access to all file extensions
+	location ~* \. {
+        deny all;
+        return 404;
+    }
+	
+	autoindex off;
+}
+
+server {
+    listen 443 ssl;
+    server_name media.peer-network.eu;
+	
+	ssl_certificate /etc/letsencrypt/live/peer-network.eu/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/peer-network.eu/privkey.pem;
+
+	client_max_body_size 80M;
+	
+    root /var/www/peer_beta/peer_backend/runtime-data/media;
+	
+	    # Explicit Content-Type for .txt files ONLY in /text and /userData
+    location ~* ^/(text|userData)/.*\.txt$ {
+        add_header Content-Type "text/plain; charset=utf-8" always;
+        add_header Access-Control-Allow-Origin "$cors";
+        add_header Access-Control-Allow-Methods "GET";
+        add_header Access-Control-Allow-Headers "Content-Type, Authorization";
+    }
+	
+	  # Statische Dateien nur für Medien freigeben
+    location / {
+        try_files $uri /index.html;
+		
+		 # CORS-Header hinzufügen
+        add_header Access-Control-Allow-Origin "$cors";
+        add_header Access-Control-Allow-Methods "GET";
+        add_header Access-Control-Allow-Headers "Content-Type, Authorization";
+    }
+   
+    # Prevent access to hidden files
+	location ~ /\. {
+        deny all;
+		return 404;
+    }
+	
+	# Security: Block access to some dangerous file extensions
+	 location ~* \.(php|env|log|htaccess|htpasswd|ini|conf|sh|sql|key|yml|exe)$ {
+        deny all;
+        return 404;
+    }
+	
+	autoindex off;
+}
+
+server {
+    listen 80;
+    server_name media.peer-network.eu peer-network.eu www.peer-network.eu;
+
+	# These will catch and block malicious requests before redirect
+    location ~ /\. {
+        deny all;
+        return 404;
+    }
+    
+    location ~* \.(php|env|log|htaccess|htpasswd|ini|conf|sh|sql|key|yml)$ {
+        deny all;
+        return 404;
+    }
+	
+    # Redirect all other HTTP requests to HTTPS
+    return 301 https://$host$request_uri;
+	
+	autoindex off;
+}
+
+
+```
+
+## Certbot definitions
+`sudo certbot --apache -v -d backend.peerapp.eu`
+
+
+## Apache link to new file. 
+`sudo ln -s /etc/apache2/sites-available/backend_peerapp.conf /etc/apache2/sites-enabled/000-default.conf`
+
+## Networking ymal netplan 50
+`sudo nano /etc/netplan/50-cloud-init.yaml`
+```
+network:
+  version: 2
+  ethernets:
+    eth0:
+      dhcp4: false
+      addresses:
+        - 192.168.1.120/24
+      routes:
+        - to: default
+          via: 192.168.1.1
+      nameservers:
+        addresses: [8.8.8.8, 8.8.4.4]
+```
+
+
+
